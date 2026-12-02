@@ -1,0 +1,7 @@
+install-*.sh
+.env
+.env.*
+*.log
+*.pem
+*.key
+secrets/
