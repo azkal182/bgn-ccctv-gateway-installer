@@ -20,6 +20,28 @@ warn(){ printf '[PERHATIAN] %s\n' "$*"; }
 ask(){ printf '%s [y/N]: ' "$*" >&3; local a; read -r a <&3 || exit 1; [[ $a =~ ^[Yy]$ ]]; }
 prompt(){ printf '%s' "$1" >&3; read -r "$2" <&3 || exit 1; }
 run(){ if (( EUID == 0 )); then "$@"; else sudo "$@"; fi; }
+ensure_packages(){
+ local package status; local -a missing=()
+ for package in "$@"; do
+  status=$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null) || status=''
+  [[ $status == 'install ok installed' ]] || missing+=("$package")
+ done
+ ((${#missing[@]})) || return 0
+ warn "Paket yang belum terpasang: ${missing[*]}"
+ ask 'Pasang paket yang diperlukan melalui apt?' || { warn 'Paket diperlukan untuk tahap ini.'; return 1; }
+ run apt-get update && run apt-get install -y "${missing[@]}" || { warn 'Pemasangan paket gagal; periksa koneksi dan konfigurasi apt.'; return 1; }
+ for package in "${missing[@]}"; do
+  status=$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null) || status=''
+  [[ $status == 'install ok installed' ]] || { warn "Paket $package belum terpasang."; return 1; }
+ done
+}
+require_commands(){
+ local command missing=0
+ for command in "$@"; do
+  if ! command -v "$command" >/dev/null 2>&1; then warn "Perintah $command tidak ditemukan; periksa atau pasang ulang paketnya."; missing=1; fi
+ done
+ ((missing == 0))
+}
 exists(){ [[ $(systemctl show -p LoadState --value "$1" 2>/dev/null) == loaded ]]; }
 agent(){ local s; for s in onvif-agent.service cctv-agent.service; do if exists "$s"; then printf '%s\n' "$s"; fi; done; }
 choose_agent(){ local -a a; mapfile -t a < <(agent); SERVICE=''; case ${#a[@]} in 0) return 1;; 1) SERVICE=${a[0]};; *) warn 'Kedua service ditemukan. Pilih sesuai instalasi BGN.'; select SERVICE in "${a[@]}"; do [[ -n $SERVICE ]] && break; done <&3;; esac; }
@@ -32,13 +54,12 @@ preflight(){
  [[ $ID == ubuntu ]] && dpkg --compare-versions "$VERSION_ID" ge 24.04 || { warn 'Diperlukan Ubuntu minimal 24.04.'; return 1; }
  [[ -d /run/systemd/system ]] || { warn 'Systemd tidak aktif.'; return 1; }
  printf 'OS: %s\nArsitektur: %s\n' "$PRETTY_NAME" "$(uname -m)"
- free -h; df -h /; ip -brief address
+ ensure_packages iproute2 curl ca-certificates iputils-ping || return 1
+ require_commands ip curl ping || return 1
+ free -h; df -h /
+ ip -brief address
  run true
- if ask 'Pasang dependensi (curl, wget, CA certificates, ping)?'; then
-  run apt-get update
-  run apt-get install -y curl wget ca-certificates iputils-ping
- fi
- command -v curl >/dev/null && command -v ping >/dev/null || { warn 'curl dan ping diperlukan.'; return 1; }
+ ok 'Dependensi dasar tersedia.'
 }
 # Discovery is limited to a selected directly connected IPv4 LAN.
 DVRS=()
@@ -56,11 +77,11 @@ for line in sys.stdin:
 parse_scan(){ awk '/Ports:/{ip=$2; sub(/^.*Ports: /, ""); sub(/\t.*$/, ""); n=split($0,p,", "); out=""; for(i=1;i<=n;i++){split(p[i],f,"/"); if(f[2]=="open") out=out (out?",":"") f[1]} if(out!="") print ip, out}' ; }
 scan_dvr(){
  local -a ranges=() rows=() candidates=() picks=(); local sel iface subnet own raw addr opened label i x
- if ! command -v nmap >/dev/null || ! command -v python3 >/dev/null; then
-  ask 'Pasang nmap dan python3 untuk deteksi perangkat?' || return 1
-  run apt-get update && run apt-get install -y nmap python3 || return 1
- fi
- mapfile -t ranges < <(lan_ranges)
+ ensure_packages iproute2 nmap python3 || return 1
+ require_commands ip nmap python3 awk sed || return 1
+ local range_output
+ if ! range_output=$(lan_ranges); then warn 'Gagal membaca jaringan lokal. Gunakan input manual.'; return 1; fi
+ mapfile -t ranges < <(printf '%s\n' "$range_output" | sed '/^$/d')
  ((${#ranges[@]})) || { warn 'Tidak ada interface LAN IPv4 yang cocok. Gunakan input manual.'; return 1; }
  say 'Pilih jaringan lokal milik Anda (maksimal /24 per scan):'
  for i in "${!ranges[@]}"; do printf '%s. %s\n' "$((i+1))" "${ranges[i]}"; done
@@ -121,6 +142,8 @@ select_dvrs(){
 }
 network(){
  say '=== Pengujian jaringan ==='
+ ensure_packages iproute2 iputils-ping curl ca-certificates || return 1
+ require_commands ip ping curl || return 1
  select_dvrs || return 1
  local addr
  for addr in "${DVRS[@]}"; do
@@ -138,14 +161,17 @@ vpn_check(){
 }
 vpn(){
  say '=== VPN BGN ==='
- command -v curl >/dev/null && command -v ping >/dev/null || { warn 'Jalankan persiapan Ubuntu (menu 2) terlebih dahulu.'; return 1; }
+ ensure_packages iproute2 iputils-ping curl ca-certificates || return 1
+ require_commands ip ping curl || return 1
  if vpn_check; then warn 'VPN dapat menjangkau server. Pastikan identitas SPPG benar.'; ask 'Identitas VPN sudah sesuai dan lewati instalasi?' && return 0; fi
  warn 'Installer resmi akan berjalan sebagai root. Siapkan Site ID dan email Kepala SPPG sesuai SIPHR.'
  ask 'Unduh installer VPN resmi BGN?' || return 1
  TMP=$(mktemp -d)
  curl --fail --silent --show-error --proto '=https' --max-time 120 "$VPN_URL" -o "$TMP/vpn.sh"
  bash -n "$TMP/vpn.sh"
- if ask 'Tinjau isi skrip sebelum eksekusi?'; then less "$TMP/vpn.sh" <&3 || true; fi
+ if ask 'Tinjau isi skrip sebelum eksekusi?'; then
+  if command -v less >/dev/null; then less "$TMP/vpn.sh" <&3; else cat "$TMP/vpn.sh"; fi
+ fi
  ask 'Jalankan skrip VPN resmi dengan sudo?' || return 1
  run bash "$TMP/vpn.sh" <&3
  rm -rf -- "$TMP"; TMP=''
@@ -212,6 +238,8 @@ TEXT
 }
 verify(){
  say '=== Verifikasi lokal ==='
+ ensure_packages iproute2 iputils-ping || return 1
+ require_commands ip ping || return 1
  local failed=0
  vpn_check || failed=1
  if choose_agent; then
@@ -227,6 +255,8 @@ verify(){
 }
 full(){ preflight; network; vpn; install_agent; reliability; verify; }
 # Use explicit status checks for menu actions; do not suppress failures inside functions.
+require_commands dpkg dpkg-query apt-get systemctl uname free df awk sed mktemp cp rm mkdir tee cat || exit 1
+if (( EUID != 0 )); then require_commands sudo || exit 1; fi
 say "BGN CCTV Gateway Installer v$VERSION (komunitas, bukan installer resmi BGN)"
 while true; do
  cat <<'MENU'

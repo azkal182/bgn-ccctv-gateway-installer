@@ -10,16 +10,21 @@ Jalankan dari terminal pengguna Ubuntu (bukan `sudo bash` agar HOME tetap menunj
 bash install.sh
 ```
 
-Setelah repository diunggah, gunakan URL repository Anda sendiri:
+Untuk mengunduh dari repository dan menjalankannya di terminal Ubuntu:
 
 ```bash
-curl -fL https://raw.githubusercontent.com/USERNAME/REPOSITORY/main/install.sh -o install.sh
-bash -n install.sh
-less install.sh
-bash install.sh
+curl -fL https://raw.githubusercontent.com/azkal182/bgn-ccctv-gateway-installer/main/install.sh -o install.sh && bash -n install.sh && bash install.sh
 ```
 
-Ganti USERNAME dan REPOSITORY; gunakan URL commit/tag yang telah diperiksa untuk deployment berulang. Jangan pipe installer langsung ke bash tanpa peninjauan.
+Perintah tersebut memerlukan `curl` dan Bash yang sudah terpasang. `&&` menghentikan proses jika unduhan atau pemeriksaan sintaks gagal. Installer memerlukan terminal interaktif untuk pertanyaan dan meminta `sudo` saat diperlukan. Isi branch `main` dapat berubah; untuk deployment berulang, ganti `main` dengan SHA commit atau tag yang telah diperiksa. Tinjau file dengan `less install.sh` sebelum menjalankannya jika diperlukan.
+
+Menjalankan `curl -fL https://raw.githubusercontent.com/azkal182/bgn-ccctv-gateway-installer/main/install.sh | bash` juga dapat dilakukan dari terminal interaktif. Namun, Bash dapat mulai mengeksekusi unduhan yang belum lengkap dan tidak ada kesempatan meninjau file terlebih dahulu. Cara unduh lalu jalankan di atas lebih disarankan.
+
+## Dependensi
+
+Ubuntu harus memiliki Bash, `sudo`, `apt`/`dpkg`, systemd, dan utilitas dasar sistem. Untuk perintah unduh di atas, `curl` dan sertifikat CA juga harus tersedia sebelum installer dapat dijalankan; jika belum, pasang dengan `sudo apt update && sudo apt install curl ca-certificates`.
+
+Wrapper memeriksa paket sesuai tahap yang dipilih dan menawarkan pemasangan paket yang belum terpasang: `iproute2`, `iputils-ping`, `curl`, dan `ca-certificates` untuk jaringan/VPN; serta `nmap` dan `python3` untuk deteksi otomatis. Pemasangan memerlukan persetujuan, akses sudo, koneksi internet, dan sumber paket apt yang berfungsi. Jika ditolak atau gagal, tahap terkait berhenti. Utilitas dasar yang hilang dilaporkan untuk diperbaiki terlebih dahulu. Installer resmi BGN dapat memiliki dependensi dan persyaratannya sendiri yang tidak dapat dijamin oleh wrapper.
 
 ## Alur
 
